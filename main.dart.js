@@ -25858,7 +25858,7 @@ s=3
 return A.K(A.aEi(c,B.bm.uL(A.aa(["contents",a0,"generationConfig",A.aa(["temperature",0.7,"maxOutputTokens",1200],j,h)],j,h),null),k).By(B.nX),$async$XN)
 case 3:b=a6
 k=b.b
-if(k!==200)throw A.i(A.wS(A.aDZ(k,b.gyU())))
+if(k!==200)throw A.i(A.wS(A.aDZ(k,b.gyU())+" \u2014 \u0627\u0644\u0645\u0648\u062f\u064a\u0644 \u0627\u0644\u0644\u064a \u0627\u062a\u0628\u0639\u062a: "+a2))
 p=B.bm.zp(B.L.fg(b.w),null)
 try{o=t.j.a(J.dF(J.dF(J.dF(J.dF(p,"candidates"),0),"content"),"parts"))
 n=new A.c_("")
@@ -25884,7 +25884,7 @@ s=3
 return A.K(A.aEi(l,B.bm.uL(A.aa(["model",b,"temperature",0.7,"max_tokens",1200,"messages",i],k,t.z),null),j).By(B.nX),$async$XO)
 case 3:n=e
 k=n.b
-if(k!==200)throw A.i(A.wS(A.aDZ(k,n.gyU())))
+if(k!==200)throw A.i(A.wS(A.aDZ(k,n.gyU())+" \u2014 \u0627\u0644\u0645\u0648\u062f\u064a\u0644 \u0627\u0644\u0644\u064a \u0627\u062a\u0628\u0639\u062a: "+b))
 p=B.bm.zp(B.L.fg(n.w),null)
 try{o=B.d.ez(A.bB(J.dF(J.dF(J.dF(J.dF(p,"choices"),0),"message"),"content")))
 if(J.cs(o)===0){k=A.wS("\u0631\u062f \u0641\u0627\u0636\u064a \u0645\u0646 \u0627\u0644\u0645\u0648\u062f\u064a\u0644.")
