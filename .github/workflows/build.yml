@@ -79,22 +79,22 @@ jobs:
       - run: flutter pub get
       - run: flutter build apk --release
       - name: Keep the apk with a clear name
-        run: cp build/app/outputs/flutter-apk/app-release.apk majlis-0.3.1.apk
+        run: cp build/app/outputs/flutter-apk/app-release.apk majlis-0.3.2.apk
       - name: Build a small arm64 apk for direct sharing
         run: flutter build apk --release --target-platform android-arm64
       - name: Keep the arm64 apk
-        run: cp build/app/outputs/flutter-apk/app-release.apk majlis-0.3.1-arm64.apk
+        run: cp build/app/outputs/flutter-apk/app-release.apk majlis-0.3.2-arm64.apk
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.3.1
-          name: مجلس v0.3.1
+          tag_name: v0.3.2
+          name: مجلس v0.3.2
           body: |
             شات واحد مشترك، وزرار «اختبار المفتاح» في الإعدادات، وإصلاح قراءة المفاتيح بعد الحفظ.
 
             مفاتيح Gemini و Groq بتتحفظ على الموبايل من الإعدادات. أيقونة جديدة.
           files: |
-            majlis-0.3.1.apk
-            majlis-0.3.1-arm64.apk
+            majlis-0.3.2.apk
+            majlis-0.3.2-arm64.apk
 
   web:
     name: Web preview
