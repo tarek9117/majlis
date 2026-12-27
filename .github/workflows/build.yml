@@ -27,25 +27,74 @@ jobs:
           flutter create --platforms=android --org ai.majlis --project-name majlis /tmp/scaffold
           cp -r /tmp/scaffold/android .
           sed -i 's/android:label="majlis"/android:label="مجلس"/' android/app/src/main/AndroidManifest.xml
+          sed -i '0,/<application/s//<uses-permission android:name="android.permission.INTERNET" \/>\n    <application/' android/app/src/main/AndroidManifest.xml
+      - name: App icon
+        run: |
+          RES=android/app/src/main/res
+          mkdir -p $RES/mipmap-anydpi-v26
+          cat > $RES/drawable/ic_launcher_background.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:aapt="http://schemas.android.com/aapt"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path android:pathData="M0,0h108v108h-108z">
+                  <aapt:attr name="android:fillColor">
+                      <gradient
+                          android:type="linear"
+                          android:startX="0"
+                          android:startY="0"
+                          android:endX="108"
+                          android:endY="108">
+                          <item android:offset="0" android:color="#FF6366F1"/>
+                          <item android:offset="1" android:color="#FF8B5CF6"/>
+                      </gradient>
+                  </aapt:attr>
+              </path>
+          </vector>
+          XML
+          cat > $RES/drawable/ic_launcher_foreground.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:fillColor="#FFFFFFFF"
+                  android:pathData="M31,79 L31,32 L42,32 L54,56 L66,32 L77,32 L77,79 L66,79 L66,53 L55,75 L53,75 L42,53 L42,79 Z"/>
+          </vector>
+          XML
+          cat > $RES/mipmap-anydpi-v26/ic_launcher.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_launcher_background"/>
+              <foreground android:drawable="@drawable/ic_launcher_foreground"/>
+              <monochrome android:drawable="@drawable/ic_launcher_foreground"/>
+          </adaptive-icon>
+          XML
+          cp $RES/mipmap-anydpi-v26/ic_launcher.xml $RES/mipmap-anydpi-v26/ic_launcher_round.xml
       - run: flutter pub get
       - run: flutter build apk --release
       - name: Keep the apk with a clear name
-        run: cp build/app/outputs/flutter-apk/app-release.apk majlis-0.2.1.apk
+        run: cp build/app/outputs/flutter-apk/app-release.apk majlis-0.3.0.apk
       - name: Build a small arm64 apk for direct sharing
         run: flutter build apk --release --target-platform android-arm64
       - name: Keep the arm64 apk
-        run: cp build/app/outputs/flutter-apk/app-release.apk majlis-0.2.1-arm64.apk
+        run: cp build/app/outputs/flutter-apk/app-release.apk majlis-0.3.0-arm64.apk
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.2.1
-          name: مجلس v0.2.1
+          tag_name: v0.3.0
+          name: مجلس v0.3.0
           body: |
-            إصلاحات نصية في الشات والهيدر، وكارت إنستنكت بيفتح شات البوت مباشرة.
+            كل مساعد بيفتح جوّه التطبيق في WebView بجلسة محفوظة، وأيقونة جديدة.
 
             مهمة واحدة، أربعة مساعدين، والحفظ على الجهاز.
           files: |
-            majlis-0.2.1.apk
-            majlis-0.2.1-arm64.apk
+            majlis-0.3.0.apk
+            majlis-0.3.0-arm64.apk
 
   web:
     name: Web preview
