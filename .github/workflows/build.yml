@@ -1,0 +1,59 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    name: APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Add the android platform
+        run: |
+          flutter create --platforms=android --org ai.majlis --project-name majlis /tmp/scaffold
+          cp -r /tmp/scaffold/android .
+          sed -i 's/android:label="majlis"/android:label="مجلس"/' android/app/src/main/AndroidManifest.xml
+      - run: flutter pub get
+      - run: flutter build apk --release
+      - name: Keep the apk with a clear name
+        run: cp build/app/outputs/flutter-apk/app-release.apk majlis-0.1.0.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.0
+          name: مجلس v0.1.0
+          body: |
+            أول نسخة من مجلس.
+
+            مهمة واحدة، أربعة مساعدين، والحفظ على الجهاز.
+          files: majlis-0.1.0.apk
+
+  web:
+    name: Web preview
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter config --enable-web
+      - run: flutter pub get
+      - run: flutter build web --release --base-href /majlis/
+      - uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./build/web
