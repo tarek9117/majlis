@@ -8,7 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 const String kTasksKey = 'majlis_tasks_v2';
 const String kMessagesKey = 'majlis_messages_v2';
 const String kDefaultDutyKey = 'majlis_default_duty_v2';
-const String kAppVersion = '0.2.0';
+const String kAppVersion = '0.2.1';
 
 /// One of the four assistants.
 class Mate {
@@ -23,7 +23,7 @@ class Mate {
 }
 
 const List<Mate> kMates = <Mate>[
-  Mate('instinct', 'Instinct', 'بيرتّب الشغل وبيتابع',
+  Mate('instinct', 'Instinct', 'شغلك كله في مكان واحد',
       Icons.bolt_rounded, Color(0xFF7C7CFF), Color(0xFF4F46E5)),
   Mate('claude', 'Claude', 'كتابة وتحليل',
       Icons.auto_awesome, Color(0xFFE08A63), Color(0xFFB85C38)),
@@ -377,37 +377,46 @@ class _ChatPageState extends State<ChatPage> {
     final Mate mate = mateById(_mateId);
     final List<ChatMessage> thread = _thread;
     return Scaffold(
-      appBar: AppBar(
-        titleSpacing: 16,
-        title: Row(
-          children: <Widget>[
-            MateAvatar(mate, size: 38),
-            const SizedBox(width: 10),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.center,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+            child: Row(
               children: <Widget>[
-                Text(
-                  mate.name,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                Text(
-                  _busy ? 'بيكتب…' : mate.role,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: _busy ? mate.color : Colors.white38,
+                MateAvatar(mate, size: 40),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: <Widget>[
+                      Text(
+                        mate.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        _busy ? 'بيكتب…' : mate.role,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: _busy ? mate.color : Colors.white38,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
             ),
-          ],
-        ),
-      ),
-      body: Column(
-        children: <Widget>[
+          ),
           SizedBox(
             height: 82,
             child: ListView.separated(
@@ -456,6 +465,7 @@ class _ChatPageState extends State<ChatPage> {
           ),
           _Composer(controller: _input, focus: _focus, onSend: _send, busy: _busy),
         ],
+        ),
       ),
     );
   }
@@ -481,7 +491,7 @@ class _ChatEmpty extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              'اكتب رسالتك تحت. هتتنسخ وتفتح في ${mate.name} على طول، ومحفوظة هنا.',
+              'اكتب رسالتك تحت، وابعتها على ${mate.name} بضغطة. الرسالة محفوظة هنا.',
               textAlign: TextAlign.center,
               style: const TextStyle(
                 fontSize: 12.5,
