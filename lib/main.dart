@@ -7,7 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-const String kAppVersion = '0.3.0';
+const String kAppVersion = '0.3.1';
 const String kChatKey = 'majlis_chat_v3';
 const String kTasksKey = 'majlis_tasks_v3';
 const String kDutyKey = 'majlis_duty_v3';
@@ -18,6 +18,11 @@ const String kInstinctTelegram = 'https://t.me/instinct_telegram_bot';
 const Color kBg = Color(0xFF0B0C11);
 const Color kCard = Color(0xFF14161F);
 const Color kLine = Color(0xFF1F2230);
+
+/// Bumped whenever a key is saved or cleared, so open screens re-read storage.
+final ValueNotifier<int> keysRevision = ValueNotifier<int>(0);
+
+String cleanKey(String raw) => raw.trim().replaceAll(RegExp(r'\s'), '');
 
 // ---------------------------------------------------------------- models
 
@@ -440,14 +445,25 @@ class _ChatPageState extends State<ChatPage> {
   @override
   void initState() {
     super.initState();
+    keysRevision.addListener(_reloadKeys);
     _load();
   }
 
   @override
   void dispose() {
+    keysRevision.removeListener(_reloadKeys);
     _input.dispose();
     _scroll.dispose();
     super.dispose();
+  }
+
+  Future<void> _reloadKeys() async {
+    final SharedPreferences p = await prefs();
+    if (!mounted) return;
+    setState(() {
+      _geminiKey = p.getString(kGeminiKeyPref) ?? '';
+      _groqKey = p.getString(kGroqKeyPref) ?? '';
+    });
   }
 
   Future<void> _load() async {
@@ -512,6 +528,9 @@ class _ChatPageState extends State<ChatPage> {
   Future<void> _send() async {
     final String text = _input.text.trim();
     if (text.isEmpty) return;
+    final SharedPreferences fresh = await prefs();
+    _geminiKey = fresh.getString(kGeminiKeyPref) ?? '';
+    _groqKey = fresh.getString(kGroqKeyPref) ?? '';
     final List<Mate> workers =
         kMates.where((Mate m) => isAi(m) && _duty.contains(m.id)).toList();
     setState(() {
@@ -1454,6 +1473,7 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _loading = true;
   bool _geminiSaved = false;
   bool _groqSaved = false;
+  Provider? _testing;
 
   @override
   void initState() {
@@ -1488,12 +1508,13 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _saveKey(Provider provider) async {
     final SharedPreferences p = await prefs();
     final String value =
-        (provider == Provider.gemini ? _gemini.text : _groq.text).trim();
+        cleanKey(provider == Provider.gemini ? _gemini.text : _groq.text);
     if (value.isEmpty) {
       await p.remove(keyPrefFor(provider));
     } else {
       await p.setString(keyPrefFor(provider), value);
     }
+    keysRevision.value++;
     if (!mounted) return;
     setState(() {
       if (provider == Provider.gemini) {
@@ -1506,6 +1527,63 @@ class _SettingsPageState extends State<SettingsPage> {
       SnackBar(
           content:
               Text(value.isEmpty ? 'اتمسح المفتاح' : 'المفتاح اتحفظ على الجهاز')),
+    );
+  }
+
+  Future<void> _testKey(Provider provider) async {
+    final String key =
+        cleanKey(provider == Provider.gemini ? _gemini.text : _groq.text);
+    if (key.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('حط المفتاح الأول')),
+      );
+      return;
+    }
+    setState(() => _testing = provider);
+    String result;
+    bool ok = false;
+    try {
+      if (provider == Provider.gemini) {
+        await askGemini(key, 'gemini-3.5-flash-lite',
+            <Map<String, String>>[
+              <String, String>{'role': 'user', 'text': 'قول تمام'}
+            ]);
+      } else {
+        await askGroq(key, 'gpt-oss-120b', <Map<String, String>>[
+          <String, String>{'role': 'user', 'text': 'قول تمام'}
+        ]);
+      }
+      ok = true;
+      result = 'المفتاح شغال والموديل رد.';
+    } catch (e) {
+      result = e.toString();
+    }
+    if (!mounted) return;
+    setState(() => _testing = null);
+    showDialog<void>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        backgroundColor: kCard,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Row(
+          children: <Widget>[
+            Icon(ok ? Icons.check_circle_rounded : Icons.error_outline_rounded,
+                color: ok ? const Color(0xFF2BC4A0) : const Color(0xFFE28B8B),
+                size: 20),
+            const SizedBox(width: 8),
+            Text(ok ? 'شغال' : 'مش شغال',
+                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+          ],
+        ),
+        content: Text(result,
+            style: const TextStyle(fontSize: 12.5, height: 1.6)),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('تمام'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1601,6 +1679,25 @@ class _SettingsPageState extends State<SettingsPage> {
                 child: const Text('حفظ', style: TextStyle(fontSize: 12.5)),
               ),
               const SizedBox(width: 8),
+              OutlinedButton(
+                onPressed: _testing == null ? () => _testKey(provider) : null,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.white70,
+                  side: const BorderSide(color: kLine),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14)),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                ),
+                child: _testing == provider
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('اختبار', style: TextStyle(fontSize: 12.5)),
+              ),
+              const SizedBox(width: 4),
               TextButton(
                 onPressed: () {
                   controller.clear();
