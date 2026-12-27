@@ -7,7 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-const String kAppVersion = '0.3.1';
+const String kAppVersion = '0.3.2';
 const String kChatKey = 'majlis_chat_v3';
 const String kTasksKey = 'majlis_tasks_v3';
 const String kDutyKey = 'majlis_duty_v3';
@@ -57,9 +57,10 @@ const List<Mate> kMates = <Mate>[
   Mate('gemini', 'Gemini', 'Gemini 3.5 flash lite', Provider.gemini,
       'gemini-3.5-flash-lite', '', Icons.star_rounded, Color(0xFF5B9BFF),
       Color(0xFF2563EB)),
-  Mate('gptoss', 'gpt-oss', 'gpt-oss-120b على Groq', Provider.groq,
-      'gpt-oss-120b', '', Icons.blur_on, Color(0xFF22D3EE), Color(0xFF0E7490)),
-  Mate('qwen', 'Qwen', 'qwen3-27b على Groq', Provider.groq, 'qwen3-27b', '',
+  Mate('gptoss', 'gpt-oss', 'openai/gpt-oss-120b', Provider.groq,
+      'openai/gpt-oss-120b', '', Icons.blur_on, Color(0xFF22D3EE),
+      Color(0xFF0E7490)),
+  Mate('qwen', 'Qwen', 'qwen/qwen3.8-27b', Provider.groq, 'qwen/qwen3.8-27b', '',
       Icons.blur_circular, Color(0xFFB99BFF), Color(0xFF7C4DFF)),
 ];
 
@@ -206,7 +207,10 @@ Future<String> askGemini(
   final http.Response resp = await http
       .post(
         url,
-        headers: <String, String>{'Content-Type': 'application/json'},
+        headers: <String, String>{
+          'Content-Type': 'application/json',
+          'x-goog-api-key': key,
+        },
         body: jsonEncode(<String, dynamic>{
           'contents': contents,
           'generationConfig': <String, dynamic>{
@@ -1532,8 +1536,10 @@ class _SettingsPageState extends State<SettingsPage> {
     });
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-          content:
-              Text(value.isEmpty ? 'اتمسح المفتاح' : 'المفتاح اتحفظ على الجهاز')),
+        content: Text(value.isEmpty
+            ? 'اتمسح المفتاح'
+            : 'المفتاح اتحفظ على الجهاز (${value.length} حرف)'),
+      ),
     );
   }
 
@@ -1556,14 +1562,14 @@ class _SettingsPageState extends State<SettingsPage> {
               <String, String>{'role': 'user', 'text': 'قول تمام'}
             ]);
       } else {
-        await askGroq(key, 'gpt-oss-120b', <Map<String, String>>[
+        await askGroq(key, 'openai/gpt-oss-120b', <Map<String, String>>[
           <String, String>{'role': 'user', 'text': 'قول تمام'}
         ]);
       }
       ok = true;
-      result = 'المفتاح شغال والموديل رد.';
+      result = 'الطول ${key.length} حرف — المفتاح شغال والموديل رد.';
     } catch (e) {
-      result = e.toString();
+      result = 'الطول ${key.length} حرف — ${e.toString()}';
     }
     if (!mounted) return;
     setState(() => _testing = null);
@@ -1579,7 +1585,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 size: 20),
             const SizedBox(width: 8),
             Text(ok ? 'شغال' : 'مش شغال',
-                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                style: const TextStyle(
+                    fontSize: 15, fontWeight: FontWeight.w700)),
           ],
         ),
         content: Text(result,
@@ -1649,10 +1656,10 @@ class _SettingsPageState extends State<SettingsPage> {
                     color: const Color(0xFF2BC4A0).withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(999),
                   ),
-                  child: const Text(
-                    'محفوظ',
-                    style:
-                        TextStyle(fontSize: 9.5, color: Color(0xFF2BC4A0)),
+                  child: Text(
+                    'محفوظ · ${controller.text.trim().length} حرف',
+                    style: const TextStyle(
+                        fontSize: 9.5, color: Color(0xFF2BC4A0)),
                   ),
                 ),
             ],
