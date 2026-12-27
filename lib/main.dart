@@ -34,26 +34,33 @@ class Mate {
   final String role;
   final Provider provider;
   final String apiModel;
+  final String linkUrl;
   final IconData icon;
   final Color color;
   final Color colorDark;
 
   const Mate(this.id, this.name, this.role, this.provider, this.apiModel,
-      this.icon, this.color, this.colorDark);
+      this.linkUrl, this.icon, this.color, this.colorDark);
 }
 
 const List<Mate> kMates = <Mate>[
-  Mate('instinct', 'Instinct', 'بيجمّع الشغل وبيتابع', Provider.telegram, '',
+  Mate('instinct', 'Instinct', 'بيجمّع الشغل وبيتابع', Provider.telegram, '', '',
       Icons.bolt_rounded, Color(0xFF7C7CFF), Color(0xFF4F46E5)),
+  Mate('claude', 'Claude', 'كتابة وتحليل', Provider.link, '',
+      'https://claude.ai/new', Icons.auto_awesome, Color(0xFFE08A63),
+      Color(0xFFB85C38)),
+  Mate('chatgpt', 'ChatGPT', 'أفكار وإجابات', Provider.link, '',
+      'https://chatgpt.com/', Icons.forum_rounded, Color(0xFF10A37F),
+      Color(0xFF0E8A6D)),
+  Mate('muse', 'Muse', 'فيديو ومحتوى', Provider.link, '', 'https://muse.ai',
+      Icons.auto_fix_high_rounded, Color(0xFFF472B6), Color(0xFFDB2777)),
   Mate('gemini', 'Gemini', 'Gemini 3.5 flash lite', Provider.gemini,
-      'gemini-3.5-flash-lite', Icons.auto_awesome, Color(0xFF5B9BFF),
+      'gemini-3.5-flash-lite', '', Icons.star_rounded, Color(0xFF5B9BFF),
       Color(0xFF2563EB)),
   Mate('gptoss', 'gpt-oss', 'gpt-oss-120b على Groq', Provider.groq,
-      'gpt-oss-120b', Icons.blur_on, Color(0xFF2BC4A0), Color(0xFF0E8A6D)),
-  Mate('qwen', 'Qwen', 'qwen3-27b على Groq', Provider.groq, 'qwen3-27b',
+      'gpt-oss-120b', '', Icons.blur_on, Color(0xFF22D3EE), Color(0xFF0E7490)),
+  Mate('qwen', 'Qwen', 'qwen3-27b على Groq', Provider.groq, 'qwen3-27b', '',
       Icons.blur_circular, Color(0xFFB99BFF), Color(0xFF7C4DFF)),
-  Mate('muse', 'Muse', 'فيديو ومحتوى', Provider.link, '',
-      Icons.auto_fix_high_rounded, Color(0xFFF472B6), Color(0xFFDB2777)),
 ];
 
 Mate mateById(String id) =>
@@ -696,7 +703,7 @@ class _ChatPageState extends State<ChatPage> {
                       if (m.provider == Provider.telegram) {
                         _sendToInstinct();
                       } else if (m.provider == Provider.link) {
-                        openUrl('https://muse.ai');
+                        openUrl(m.linkUrl);
                       } else {
                         _toggleDuty(m);
                       }
@@ -1325,7 +1332,7 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
       return;
     }
     if (m.provider == Provider.link) {
-      await openUrl('https://muse.ai');
+      await openUrl(m.linkUrl);
       return;
     }
     if (!mounted) return;
@@ -1778,7 +1785,7 @@ class _SettingsPageState extends State<SettingsPage> {
                               ? m.role
                               : (m.provider == Provider.telegram
                                   ? 'بيتبعت له الشات في تليجرام'
-                                  : 'بيفتح كموقع'),
+                                  : 'بيفتح ${Uri.parse(m.linkUrl).host}'),
                           style: const TextStyle(
                               fontSize: 10.5, color: Colors.white30),
                         ),
