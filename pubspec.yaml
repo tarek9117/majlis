@@ -1,0 +1,20 @@
+name: majlis
+description: تطبيق يجمع طارق مع إنستنكت وكلود وشات جي بي تي وميوز على مهمة واحدة
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  shared_preferences: ^2.2.2
+  url_launcher: ^6.2.4
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
