@@ -1,46 +1,116 @@
+import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:webview_flutter/webview_flutter.dart';
 
-const String kTasksKey = 'majlis_tasks_v2';
-const String kMessagesKey = 'majlis_messages_v2';
-const String kDefaultDutyKey = 'majlis_default_duty_v2';
 const String kAppVersion = '0.3.0';
+const String kChatKey = 'majlis_chat_v3';
+const String kTasksKey = 'majlis_tasks_v3';
+const String kDutyKey = 'majlis_duty_v3';
+const String kGeminiKeyPref = 'majlis_key_gemini';
+const String kGroqKeyPref = 'majlis_key_groq';
+const String kInstinctTelegram = 'https://t.me/instinct_telegram_bot';
 
-/// One of the four assistants.
+const Color kBg = Color(0xFF0B0C11);
+const Color kCard = Color(0xFF14161F);
+const Color kLine = Color(0xFF1F2230);
+
+// ---------------------------------------------------------------- models
+
+enum Provider { gemini, groq, telegram, link }
+
 class Mate {
   final String id;
   final String name;
   final String role;
+  final Provider provider;
+  final String apiModel;
   final IconData icon;
   final Color color;
   final Color colorDark;
-  const Mate(this.id, this.name, this.role, this.icon, this.color,
-      this.colorDark);
+
+  const Mate(this.id, this.name, this.role, this.provider, this.apiModel,
+      this.icon, this.color, this.colorDark);
 }
 
 const List<Mate> kMates = <Mate>[
-  Mate('instinct', 'Instinct', 'شغلك كله في مكان واحد',
+  Mate('instinct', 'Instinct', 'بيجمّع الشغل وبيتابع', Provider.telegram, '',
       Icons.bolt_rounded, Color(0xFF7C7CFF), Color(0xFF4F46E5)),
-  Mate('claude', 'Claude', 'كتابة وتحليل',
-      Icons.auto_awesome, Color(0xFFE08A63), Color(0xFFB85C38)),
-  Mate('chatgpt', 'ChatGPT', 'أفكار وإجابات سريعة',
-      Icons.blur_on, Color(0xFF2BC4A0), Color(0xFF0E8A6D)),
-  Mate('muse', 'Muse', 'فيديو ومحتوى',
-      Icons.auto_fix_high_rounded, Color(0xFFA78BFA), Color(0xFF6D4AE0)),
+  Mate('gemini', 'Gemini', 'Gemini 3.5 flash lite', Provider.gemini,
+      'gemini-3.5-flash-lite', Icons.auto_awesome, Color(0xFF5B9BFF),
+      Color(0xFF2563EB)),
+  Mate('gptoss', 'gpt-oss', 'gpt-oss-120b على Groq', Provider.groq,
+      'gpt-oss-120b', Icons.blur_on, Color(0xFF2BC4A0), Color(0xFF0E8A6D)),
+  Mate('qwen', 'Qwen', 'qwen3-27b على Groq', Provider.groq, 'qwen3-27b',
+      Icons.blur_circular, Color(0xFFB99BFF), Color(0xFF7C4DFF)),
+  Mate('muse', 'Muse', 'فيديو ومحتوى', Provider.link, '',
+      Icons.auto_fix_high_rounded, Color(0xFFF472B6), Color(0xFFDB2777)),
 ];
 
 Mate mateById(String id) =>
     kMates.firstWhere((Mate m) => m.id == id, orElse: () => kMates.first);
 
-// ---------------------------------------------------------------- storage
+bool isAi(Mate m) => m.provider == Provider.gemini || m.provider == Provider.groq;
+
+String providerLabel(Provider p) {
+  if (p == Provider.gemini) return 'Gemini';
+  if (p == Provider.groq) return 'Groq';
+  return '';
+}
+
+String keyPrefFor(Provider p) =>
+    p == Provider.gemini ? kGeminiKeyPref : kGroqKeyPref;
+
+// --------------------------------------------------------------- storage
 
 Future<SharedPreferences> prefs() => SharedPreferences.getInstance();
+
+List<T> decodeList<T>(String? raw, T Function(Map<String, dynamic>) parse) {
+  if (raw == null || raw.isEmpty) return <T>[];
+  try {
+    final List<dynamic> list = jsonDecode(raw) as List<dynamic>;
+    return list.map((dynamic e) => parse(e as Map<String, dynamic>)).toList();
+  } catch (_) {
+    return <T>[];
+  }
+}
+
+class ChatMessage {
+  final String id;
+  final String authorId; // 'me' or a mate id
+  final String text;
+  final DateTime ts;
+  final bool error;
+
+  ChatMessage({
+    required this.id,
+    required this.authorId,
+    required this.text,
+    required this.ts,
+    this.error = false,
+  });
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'authorId': authorId,
+        'text': text,
+        'ts': ts.toIso8601String(),
+        'error': error,
+      };
+
+  static ChatMessage fromJson(Map<String, dynamic> j) => ChatMessage(
+        id: (j['id'] as String?) ??
+            DateTime.now().microsecondsSinceEpoch.toString(),
+        authorId: (j['authorId'] as String?) ?? 'me',
+        text: (j['text'] as String?) ?? '',
+        ts: DateTime.tryParse((j['ts'] as String?) ?? '') ?? DateTime.now(),
+        error: (j['error'] as bool?) ?? false,
+      );
+}
 
 class TaskItem {
   final String id;
@@ -75,92 +145,125 @@ class TaskItem {
   }
 }
 
-class ChatMessage {
-  final String id;
-  final String mateId;
-  final String text;
-  final DateTime ts;
-  final bool fromUser;
-  bool opened;
+// ------------------------------------------------------------- providers
 
-  ChatMessage({
-    required this.id,
-    required this.mateId,
-    required this.text,
-    required this.ts,
-    required this.fromUser,
-    this.opened = false,
-  });
-
-  Map<String, dynamic> toJson() => <String, dynamic>{
-        'id': id,
-        'mateId': mateId,
-        'text': text,
-        'ts': ts.toIso8601String(),
-        'fromUser': fromUser,
-        'opened': opened,
-      };
-
-  static ChatMessage fromJson(Map<String, dynamic> j) => ChatMessage(
-        id: (j['id'] as String?) ?? DateTime.now().microsecondsSinceEpoch.toString(),
-        mateId: (j['mateId'] as String?) ?? 'instinct',
-        text: (j['text'] as String?) ?? '',
-        ts: DateTime.tryParse((j['ts'] as String?) ?? '') ?? DateTime.now(),
-        fromUser: (j['fromUser'] as bool?) ?? true,
-        opened: (j['opened'] as bool?) ?? false,
-      );
+class ChatFailure implements Exception {
+  final String message;
+  ChatFailure(this.message);
+  @override
+  String toString() => message;
 }
 
-List<T> decodeList<T>(String? raw, T Function(Map<String, dynamic>) parse) {
-  if (raw == null || raw.isEmpty) return <T>[];
+String friendlyError(int code, String body) {
+  if (code == 400 || code == 401 || code == 403) {
+    return 'المفتاح مرفوض أو مش متظبط ($code).';
+  }
+  if (code == 429) {
+    return 'الحد اليومي خلص ($code). جرب بعد شوية.';
+  }
+  if (code >= 500) {
+    return 'السيرفر مش متاح دلوقتي ($code).';
+  }
+  final String trimmed = body.length > 120 ? body.substring(0, 120) : body;
+  return 'خطأ $code: $trimmed';
+}
+
+/// history: [{'role': 'user'|'assistant', 'text': String}]
+Future<String> askGemini(
+    String key, String model, List<Map<String, String>> history) async {
+  final List<Map<String, dynamic>> contents = <Map<String, dynamic>>[];
+  for (final Map<String, String> m in history) {
+    final String role = m['role'] == 'user' ? 'user' : 'model';
+    if (contents.isNotEmpty && contents.last['role'] == role) {
+      contents.last['parts'] = <Map<String, String>>[
+        <String, String>{
+          'text': '${contents.last['parts'][0]['text']}\n\n${m['text']}'
+        }
+      ];
+    } else {
+      contents.add(<String, dynamic>{
+        'role': role,
+        'parts': <Map<String, String>>[
+          <String, String>{'text': m['text'] ?? ''}
+        ],
+      });
+    }
+  }
+  final Uri url = Uri.parse(
+      'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$key');
+  final http.Response resp = await http
+      .post(
+        url,
+        headers: <String, String>{'Content-Type': 'application/json'},
+        body: jsonEncode(<String, dynamic>{
+          'contents': contents,
+          'generationConfig': <String, dynamic>{
+            'temperature': 0.7,
+            'maxOutputTokens': 1200
+          },
+        }),
+      )
+      .timeout(const Duration(seconds: 60));
+  if (resp.statusCode != 200) {
+    throw ChatFailure(friendlyError(resp.statusCode, resp.body));
+  }
+  final dynamic data = jsonDecode(utf8.decode(resp.bodyBytes));
   try {
-    final List<dynamic> list = jsonDecode(raw) as List<dynamic>;
-    return list
-        .map((dynamic e) => parse(e as Map<String, dynamic>))
-        .toList();
+    final List<dynamic> parts = data['candidates'][0]['content']['parts'] as List<dynamic>;
+    final StringBuffer out = StringBuffer();
+    for (final dynamic p in parts) {
+      if (p['text'] != null) out.write(p['text']);
+    }
+    final String text = out.toString().trim();
+    if (text.isEmpty) throw ChatFailure('رد فاضي من الموديل.');
+    return text;
   } catch (_) {
-    return <T>[];
+    throw ChatFailure('مقدرتش أقرا الرد.');
   }
 }
 
-// ------------------------------------------------------------- launching
-
-String telegramUrl(String text) =>
-    'https://t.me/instinct_telegram_bot?text=${Uri.encodeComponent(text)}';
-
-/// The page an assistant opens on, optionally carrying the text.
-String webUrlFor(Mate m, String text) {
-  final String q = Uri.encodeComponent(text);
-  if (m.id == 'claude') {
-    return text.isEmpty ? 'https://claude.ai/new' : 'https://claude.ai/new?q=$q';
+Future<String> askGroq(
+    String key, String model, List<Map<String, String>> history) async {
+  final Uri url = Uri.parse('https://api.groq.com/openai/v1/chat/completions');
+  final http.Response resp = await http
+      .post(
+        url,
+        headers: <String, String>{
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $key',
+        },
+        body: jsonEncode(<String, dynamic>{
+          'model': model,
+          'temperature': 0.7,
+          'max_tokens': 1200,
+          'messages': history
+              .map((Map<String, String> m) => <String, String>{
+                    'role': m['role'] ?? 'user',
+                    'content': m['text'] ?? '',
+                  })
+              .toList(),
+        }),
+      )
+      .timeout(const Duration(seconds: 60));
+  if (resp.statusCode != 200) {
+    throw ChatFailure(friendlyError(resp.statusCode, resp.body));
   }
-  if (m.id == 'chatgpt') {
-    return text.isEmpty ? 'https://chatgpt.com/' : 'https://chatgpt.com/?q=$q';
+  final dynamic data = jsonDecode(utf8.decode(resp.bodyBytes));
+  try {
+    final String text = (data['choices'][0]['message']['content'] as String).trim();
+    if (text.isEmpty) throw ChatFailure('رد فاضي من الموديل.');
+    return text;
+  } catch (_) {
+    throw ChatFailure('مقدرتش أقرا الرد.');
   }
-  return 'https://muse.ai';
 }
 
-Future<bool> openExternal(String url) async {
+Future<bool> openUrl(String url) async {
   try {
     return await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
   } catch (_) {
     return false;
   }
-}
-
-Future<bool> openMate(Mate m, String text) async {
-  await Clipboard.setData(ClipboardData(text: text));
-  return openExternal(telegramUrl(text));
-}
-
-Route<T> fadeRoute<T>(Widget page) {
-  return PageRouteBuilder<T>(
-    transitionDuration: const Duration(milliseconds: 220),
-    reverseTransitionDuration: const Duration(milliseconds: 180),
-    pageBuilder: (_, __, ___) => page,
-    transitionsBuilder: (_, Animation<double> a, __, Widget child) =>
-        FadeTransition(opacity: a, child: child),
-  );
 }
 
 void main() => runApp(const MajlisApp());
@@ -170,36 +273,42 @@ class MajlisApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const Color bg = Color(0xFF0B0C11);
     final ColorScheme scheme = ColorScheme.fromSeed(
       seedColor: const Color(0xFF6C63FF),
       brightness: Brightness.dark,
-    ).copyWith(surface: bg);
+    ).copyWith(surface: kBg);
     return MaterialApp(
-      title: 'Majlis',
+      title: 'مجلس',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
         colorScheme: scheme,
-        scaffoldBackgroundColor: bg,
-        cardColor: const Color(0xFF14161F),
+        scaffoldBackgroundColor: kBg,
+        cardColor: kCard,
         appBarTheme: const AppBarTheme(
-          backgroundColor: Color(0xFF0B0C11),
+          backgroundColor: kBg,
           surfaceTintColor: Colors.transparent,
           elevation: 0,
-          centerTitle: false,
         ),
         navigationBarTheme: NavigationBarThemeData(
           backgroundColor: const Color(0xFF111320),
           indicatorColor: const Color(0xFF6C63FF).withValues(alpha: 0.22),
           elevation: 0,
-          height: 68,
+          height: 66,
           labelTextStyle: WidgetStateProperty.all(
             const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
           ),
         ),
-        snackBarTheme: const SnackBarThemeData(
-          behavior: SnackBarBehavior.floating,
+        snackBarTheme:
+            const SnackBarThemeData(behavior: SnackBarBehavior.floating),
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(
+            backgroundColor: const Color(0xFF4F46E5),
+            foregroundColor: Colors.white,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+          ),
         ),
       ),
       builder: (BuildContext context, Widget? child) => Directionality(
@@ -217,14 +326,12 @@ String hhmm(DateTime d) =>
 String shortDate(DateTime d) =>
     '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
 
-// --------------------------------------------------------------- avatars
-
 class MateAvatar extends StatelessWidget {
   final Mate mate;
   final double size;
   final bool active;
 
-  const MateAvatar(this.mate, {super.key, this.size = 44, this.active = true});
+  const MateAvatar(this.mate, {super.key, this.size = 40, this.active = true});
 
   @override
   Widget build(BuildContext context) {
@@ -239,24 +346,24 @@ class MateAvatar extends StatelessWidget {
           colors: active
               ? <Color>[mate.color, mate.colorDark]
               : <Color>[
-                  mate.colorDark.withValues(alpha: 0.35),
-                  mate.colorDark.withValues(alpha: 0.18),
+                  mate.colorDark.withValues(alpha: 0.30),
+                  mate.colorDark.withValues(alpha: 0.16),
                 ],
         ),
         boxShadow: active
             ? <BoxShadow>[
                 BoxShadow(
-                  color: mate.color.withValues(alpha: 0.28),
+                  color: mate.color.withValues(alpha: 0.25),
                   blurRadius: size * 0.3,
-                  offset: Offset(0, size * 0.12),
-                ),
+                  offset: Offset(0, size * 0.1),
+                )
               ]
             : null,
       ),
       child: Icon(
         mate.icon,
-        size: size * 0.52,
-        color: active ? Colors.white : Colors.white38,
+        size: size * 0.5,
+        color: active ? Colors.white : Colors.white30,
       ),
     );
   }
@@ -279,10 +386,10 @@ class _RootShellState extends State<RootShell> {
     return Scaffold(
       body: IndexedStack(
         index: _index,
-        children: const <Widget>[
-          ChatPage(),
-          TasksPage(),
-          SettingsPage(),
+        children: <Widget>[
+          ChatPage(onOpenSettings: () => setState(() => _index = 2)),
+          const TasksPage(),
+          const SettingsPage(),
         ],
       ),
       bottomNavigationBar: NavigationBar(
@@ -290,8 +397,8 @@ class _RootShellState extends State<RootShell> {
         onDestinationSelected: (int i) => setState(() => _index = i),
         destinations: const <NavigationDestination>[
           NavigationDestination(
-            icon: Icon(Icons.chat_bubble_outline_rounded),
-            selectedIcon: Icon(Icons.chat_bubble_rounded),
+            icon: Icon(Icons.forum_outlined),
+            selectedIcon: Icon(Icons.forum_rounded),
             label: 'الشات',
           ),
           NavigationDestination(
@@ -313,7 +420,8 @@ class _RootShellState extends State<RootShell> {
 // ------------------------------------------------------------------ chat
 
 class ChatPage extends StatefulWidget {
-  const ChatPage({super.key});
+  final VoidCallback onOpenSettings;
+  const ChatPage({super.key, required this.onOpenSettings});
 
   @override
   State<ChatPage> createState() => _ChatPageState();
@@ -321,11 +429,13 @@ class ChatPage extends StatefulWidget {
 
 class _ChatPageState extends State<ChatPage> {
   final TextEditingController _input = TextEditingController();
-  final FocusNode _focus = FocusNode();
-  String _mateId = 'instinct';
+  final ScrollController _scroll = ScrollController();
   List<ChatMessage> _messages = <ChatMessage>[];
+  Set<String> _duty = <String>{'gemini', 'gptoss', 'qwen'};
+  Set<String> _pending = <String>{};
+  String _geminiKey = '';
+  String _groqKey = '';
   bool _loading = true;
-  bool _busy = false;
 
   @override
   void initState() {
@@ -336,198 +446,313 @@ class _ChatPageState extends State<ChatPage> {
   @override
   void dispose() {
     _input.dispose();
-    _focus.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
   Future<void> _load() async {
     final SharedPreferences p = await prefs();
-    final List<ChatMessage> all =
-        decodeList<ChatMessage>(p.getString(kMessagesKey), ChatMessage.fromJson);
+    final List<ChatMessage> msgs =
+        decodeList<ChatMessage>(p.getString(kChatKey), ChatMessage.fromJson);
     if (!mounted) return;
     setState(() {
-      _messages = all;
+      _messages = msgs;
+      _duty =
+          (p.getStringList(kDutyKey) ?? <String>['gemini', 'gptoss', 'qwen']).toSet();
+      _geminiKey = p.getString(kGeminiKeyPref) ?? '';
+      _groqKey = p.getString(kGroqKeyPref) ?? '';
       _loading = false;
     });
+    _jumpToBottom();
   }
 
   Future<void> _save() async {
     final SharedPreferences p = await prefs();
     await p.setString(
-      kMessagesKey,
+      kChatKey,
       jsonEncode(_messages.map((ChatMessage m) => m.toJson()).toList()),
     );
   }
 
-  List<ChatMessage> get _thread {
-    final List<ChatMessage> mine =
-        _messages.where((ChatMessage m) => m.mateId == _mateId).toList();
-    mine.sort((ChatMessage a, ChatMessage b) => a.ts.compareTo(b.ts));
-    return mine;
+  void _jumpToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scroll.hasClients) {
+        _scroll.animateTo(
+          _scroll.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  bool _hasKey(Mate m) =>
+      m.provider == Provider.gemini ? _geminiKey.isNotEmpty : _groqKey.isNotEmpty;
+
+  List<Map<String, String>> _historyFor() {
+    final List<ChatMessage> recent = _messages.length > 24
+        ? _messages.sublist(_messages.length - 24)
+        : _messages;
+    final List<Map<String, String>> out = <Map<String, String>>[];
+    for (final ChatMessage m in recent) {
+      if (m.error) continue;
+      if (m.authorId == 'me') {
+        out.add(<String, String>{'role': 'user', 'text': m.text});
+      } else {
+        final Mate a = mateById(m.authorId);
+        out.add(<String, String>{
+          'role': 'assistant',
+          'text': '${a.name}: ${m.text}'
+        });
+      }
+    }
+    return out;
   }
 
   Future<void> _send() async {
     final String text = _input.text.trim();
-    if (text.isEmpty || _busy) return;
-    final Mate mate = mateById(_mateId);
-    final ChatMessage msg = ChatMessage(
-      id: DateTime.now().microsecondsSinceEpoch.toString(),
-      mateId: mate.id,
-      text: text,
-      ts: DateTime.now(),
-      fromUser: true,
-    );
+    if (text.isEmpty) return;
+    final List<Mate> workers =
+        kMates.where((Mate m) => isAi(m) && _duty.contains(m.id)).toList();
     setState(() {
-      _messages.add(msg);
+      _messages.add(ChatMessage(
+        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        authorId: 'me',
+        text: text,
+        ts: DateTime.now(),
+      ));
       _input.clear();
-      _busy = true;
     });
     await _save();
-    await Clipboard.setData(ClipboardData(text: text));
-    if (mate.id == 'instinct') {
-      final bool ok = await openExternal(telegramUrl(text));
+    _jumpToBottom();
+    if (workers.isEmpty) {
       if (!mounted) return;
-      setState(() {
-        msg.opened = ok;
-        _busy = false;
-      });
-      await _save();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text('مفيش موديل على الشغل — دوس على الأفاتار عشان تشغّله')),
+      );
       return;
     }
+    final List<Map<String, String>> history = _historyFor();
+    setState(() => _pending = workers.map((Mate m) => m.id).toSet());
+    for (final Mate mate in workers) {
+      unawaited(_ask(mate, history));
+    }
+  }
+
+  Future<void> _ask(Mate mate, List<Map<String, String>> history) async {
+    if (!_hasKey(mate)) {
+      _addReply(
+        mate,
+        'محتاج مفتاح ${providerLabel(mate.provider)} في الإعدادات عشان أرد.',
+        error: true,
+      );
+      return;
+    }
+    try {
+      final String text = mate.provider == Provider.gemini
+          ? await askGemini(_geminiKey, mate.apiModel, history)
+          : await askGroq(_groqKey, mate.apiModel, history);
+      _addReply(mate, text);
+    } catch (e) {
+      _addReply(mate, e is ChatFailure ? e.message : 'حصلت مشكلة في الاتصال.',
+          error: true);
+    }
+  }
+
+  void _addReply(Mate mate, String text, {bool error = false}) {
     if (!mounted) return;
-    setState(() => _busy = false);
-    if (kIsWeb) {
-      final bool ok = await openExternal(webUrlFor(mate, text));
-      if (!mounted) return;
-      setState(() => msg.opened = ok);
-      await _save();
+    setState(() {
+      _messages.add(ChatMessage(
+        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        authorId: mate.id,
+        text: text,
+        ts: DateTime.now(),
+        error: error,
+      ));
+      _pending.remove(mate.id);
+    });
+    _save();
+    _jumpToBottom();
+  }
+
+  Future<void> _toggleDuty(Mate m) async {
+    setState(() {
+      if (_duty.contains(m.id)) {
+        _duty.remove(m.id);
+      } else {
+        _duty.add(m.id);
+      }
+    });
+    final SharedPreferences p = await prefs();
+    await p.setStringList(kDutyKey, _duty.toList());
+  }
+
+  Future<void> _sendToInstinct() async {
+    if (_messages.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('الشات فاضي لسه')),
+      );
       return;
     }
-    await Navigator.of(context).push<void>(
-      fadeRoute<void>(AssistantWebPage(mate: mate, url: webUrlFor(mate, text))),
+    final StringBuffer sb = StringBuffer();
+    for (final ChatMessage m in _messages) {
+      final String who = m.authorId == 'me' ? 'أنا' : mateById(m.authorId).name;
+      sb.writeln('$who: ${m.text}');
+      sb.writeln();
+    }
+    String body = sb.toString().trim();
+    if (body.length > 3000) {
+      body = body.substring(body.length - 3000);
+    }
+    await Clipboard.setData(ClipboardData(text: body));
+    final bool ok =
+        await openUrl('$kInstinctTelegram?text=${Uri.encodeComponent(body)}');
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+          content: Text(ok ? 'الشات اتنسخ واتفتح في تليجرام' : 'الشات اتنسخ')),
     );
-    if (!mounted) return;
-    setState(() => msg.opened = true);
-    await _save();
   }
 
   @override
   Widget build(BuildContext context) {
-    final Mate mate = mateById(_mateId);
-    final List<ChatMessage> thread = _thread;
+    final int onDuty =
+        kMates.where((Mate m) => isAi(m) && _duty.contains(m.id)).length;
+    final bool anyKeyMissing = kMates
+        .where((Mate m) => isAi(m) && _duty.contains(m.id))
+        .any((Mate m) => !_hasKey(m));
+    final List<Mate> waiting =
+        kMates.where((Mate m) => _pending.contains(m.id)).toList();
     return Scaffold(
       body: SafeArea(
         bottom: false,
         child: Column(
-        children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-            child: Row(
-              children: <Widget>[
-                MateAvatar(mate, size: 40),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        const Text(
+                          'مجلس',
+                          style: TextStyle(
+                              fontSize: 21, fontWeight: FontWeight.w800),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          onDuty == 0
+                              ? 'مفيش موديل على الشغل'
+                              : '$onDuty على الشغل — كلهم بيشوفوا الشات',
+                          style: const TextStyle(
+                              fontSize: 11.5, color: Colors.white38),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'ابعت الشات لإنستنكت',
+                    onPressed: _sendToInstinct,
+                    icon: const Icon(Icons.send_rounded, size: 20),
+                    color: Colors.white54,
+                  ),
+                ],
+              ),
+            ),
+            SizedBox(
+              height: 84,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                itemCount: kMates.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 12),
+                itemBuilder: (BuildContext ctx, int i) {
+                  final Mate m = kMates[i];
+                  final bool on = !isAi(m) || _duty.contains(m.id);
+                  return GestureDetector(
+                    onTap: () {
+                      if (m.provider == Provider.telegram) {
+                        _sendToInstinct();
+                      } else if (m.provider == Provider.link) {
+                        openUrl('https://muse.ai');
+                      } else {
+                        _toggleDuty(m);
+                      }
+                    },
+                    child: Column(
+                      children: <Widget>[
+                        MateAvatar(m, size: 42, active: on),
+                        const SizedBox(height: 5),
+                        Text(
+                          m.name,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                            color: on ? Colors.white : Colors.white30,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+            if (anyKeyMissing)
+              GestureDetector(
+                onTap: widget.onOpenSettings,
+                child: Container(
+                  margin: const EdgeInsets.fromLTRB(16, 2, 16, 8),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF3B2A12),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0xFFB07A2B)),
+                  ),
+                  child: const Row(
                     children: <Widget>[
-                      Text(
-                        mate.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
+                      Icon(Icons.key_rounded, size: 16, color: Color(0xFFE0A458)),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'حط مفاتيح Gemini و Groq في الإعدادات عشان الموديلات ترد',
+                          style: TextStyle(
+                              fontSize: 11.5, color: Color(0xFFF0C08A)),
                         ),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        _busy ? 'بيكتب…' : mate.role,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: _busy ? mate.color : Colors.white38,
-                        ),
-                      ),
+                      Icon(Icons.chevron_left_rounded,
+                          size: 18, color: Color(0xFFE0A458)),
                     ],
                   ),
                 ),
-                if (mate.id == 'instinct')
-                  IconButton(
-                    tooltip: 'افتح تليجرام',
-                    onPressed: () => openExternal(telegramUrl('')),
-                    icon: const Icon(Icons.send_rounded, size: 19),
-                    color: Colors.white38,
-                  )
-                else
-                  IconButton(
-                    tooltip: 'افتح ${mate.name} جوّه التطبيق',
-                    onPressed: () {
-                      if (kIsWeb) {
-                        openExternal(webUrlFor(mate, ''));
-                        return;
-                      }
-                      Navigator.of(context).push<void>(
-                        fadeRoute<void>(
-                          AssistantWebPage(mate: mate, url: webUrlFor(mate, '')),
+              ),
+            const Divider(height: 1, color: kLine),
+            Expanded(
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : _messages.isEmpty && waiting.isEmpty
+                      ? const _ChatEmpty()
+                      : ListView.builder(
+                          controller: _scroll,
+                          padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
+                          itemCount: _messages.length + waiting.length,
+                          itemBuilder: (BuildContext ctx, int i) {
+                            if (i < _messages.length) {
+                              return _Bubble(message: _messages[i]);
+                            }
+                            final int idx = i - _messages.length;
+                            if (idx >= waiting.length) {
+                              return const SizedBox.shrink();
+                            }
+                            return _TypingBubble(mate: waiting[idx]);
+                          },
                         ),
-                      );
-                    },
-                    icon: const Icon(Icons.open_in_browser_rounded, size: 20),
-                    color: Colors.white38,
-                  ),
-              ],
             ),
-          ),
-          SizedBox(
-            height: 82,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              itemCount: kMates.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 12),
-              itemBuilder: (BuildContext ctx, int i) {
-                final Mate m = kMates[i];
-                final bool sel = m.id == _mateId;
-                return GestureDetector(
-                  onTap: () => setState(() => _mateId = m.id),
-                  child: Column(
-                    children: <Widget>[
-                      MateAvatar(m, size: 44, active: sel),
-                      const SizedBox(height: 5),
-                      Text(
-                        m.name,
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: sel ? FontWeight.w700 : FontWeight.w500,
-                          color: sel ? Colors.white : Colors.white38,
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              },
-            ),
-          ),
-          const Divider(height: 1, color: Color(0xFF1C1F2B)),
-          Expanded(
-            child: _loading
-                ? const Center(child: CircularProgressIndicator())
-                : thread.isEmpty
-                    ? _ChatEmpty(mate: mate)
-                    : ListView.builder(
-                        reverse: true,
-                        padding: const EdgeInsets.fromLTRB(14, 14, 14, 8),
-                        itemCount: thread.length,
-                        itemBuilder: (BuildContext ctx, int i) {
-                          final ChatMessage m = thread[thread.length - 1 - i];
-                          return _Bubble(message: m, mate: mate);
-                        },
-                      ),
-          ),
-          _Composer(controller: _input, focus: _focus, onSend: _send, busy: _busy),
-        ],
+            _Composer(controller: _input, onSend: _send),
+          ],
         ),
       ),
     );
@@ -535,8 +760,7 @@ class _ChatPageState extends State<ChatPage> {
 }
 
 class _ChatEmpty extends StatelessWidget {
-  final Mate mate;
-  const _ChatEmpty({required this.mate});
+  const _ChatEmpty();
 
   @override
   Widget build(BuildContext context) {
@@ -546,21 +770,27 @@ class _ChatEmpty extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            MateAvatar(mate, size: 66),
-            const SizedBox(height: 16),
-            Text(
-              'ابدأ مع ${mate.name}',
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: kMates
+                  .where(isAi)
+                  .map((Mate m) => Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: MateAvatar(m, size: 44),
+                      ))
+                  .toList(),
+            ),
+            const SizedBox(height: 18),
+            const Text(
+              'اكتب مرة واحدة، الكل يرد',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 8),
-            Text(
-              'اكتب رسالتك تحت، وابعتها على ${mate.name} بضغطة. الرسالة محفوظة هنا.',
+            const Text(
+              'كل موديل على الشغل بيشوف الشات كله ويرد في نفس المكان.',
               textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontSize: 12.5,
-                height: 1.6,
-                color: Colors.white38,
-              ),
+              style:
+                  TextStyle(fontSize: 12.5, height: 1.6, color: Colors.white38),
             ),
           ],
         ),
@@ -571,66 +801,125 @@ class _ChatEmpty extends StatelessWidget {
 
 class _Bubble extends StatelessWidget {
   final ChatMessage message;
-  final Mate mate;
-  const _Bubble({required this.message, required this.mate});
+  const _Bubble({required this.message});
 
   @override
   Widget build(BuildContext context) {
-    final bool mine = message.fromUser;
-    return Align(
-      alignment: AlignmentDirectional.centerEnd,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 10),
-        constraints: const BoxConstraints(maxWidth: 300),
-        padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
-        decoration: BoxDecoration(
-          color: mine ? const Color(0xFF2A2C55) : const Color(0xFF181A26),
-          borderRadius: BorderRadius.only(
-            topLeft: const Radius.circular(20),
-            topRight: const Radius.circular(20),
-            bottomLeft: Radius.circular(mine ? 20 : 6),
-            bottomRight: Radius.circular(mine ? 6 : 20),
-          ),
-          border: Border.all(
-            color: mine
-                ? const Color(0xFF6C63FF).withValues(alpha: 0.35)
-                : Colors.white10,
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Text(
-              message.text,
-              style: const TextStyle(fontSize: 13.5, height: 1.55),
+    final bool mine = message.authorId == 'me';
+    final Mate mate = mine ? kMates.first : mateById(message.authorId);
+    final Color tint = message.error ? const Color(0xFFE28B8B) : mate.color;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment:
+            mine ? MainAxisAlignment.start : MainAxisAlignment.end,
+        children: <Widget>[
+          if (!mine)
+            Padding(
+              padding: const EdgeInsets.only(left: 8),
+              child: MateAvatar(mate, size: 30),
             ),
-            const SizedBox(height: 5),
-            Row(
+          Flexible(
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 300),
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
+              decoration: BoxDecoration(
+                color: mine ? const Color(0xFF2A2C55) : kCard,
+                borderRadius: BorderRadius.only(
+                  topLeft: const Radius.circular(18),
+                  topRight: const Radius.circular(18),
+                  bottomLeft: Radius.circular(mine ? 18 : 6),
+                  bottomRight: Radius.circular(mine ? 6 : 18),
+                ),
+                border: Border.all(
+                  color: mine
+                      ? const Color(0xFF6C63FF).withValues(alpha: 0.35)
+                      : tint.withValues(alpha: message.error ? 0.5 : 0.22),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  if (!mine)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Text(
+                        mate.name,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          color: tint,
+                        ),
+                      ),
+                    ),
+                  Text(
+                    message.text,
+                    style: const TextStyle(fontSize: 13.5, height: 1.6),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    hhmm(message.ts),
+                    style: const TextStyle(fontSize: 9.5, color: Colors.white24),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TypingBubble extends StatelessWidget {
+  final Mate mate;
+  const _TypingBubble({required this.mate});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.end,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.only(left: 8),
+            child: MateAvatar(mate, size: 30),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            decoration: BoxDecoration(
+              color: kCard,
+              borderRadius: const BorderRadius.only(
+                topLeft: Radius.circular(18),
+                topRight: Radius.circular(18),
+                bottomLeft: Radius.circular(6),
+                bottomRight: Radius.circular(18),
+              ),
+              border: Border.all(color: mate.color.withValues(alpha: 0.22)),
+            ),
+            child: Row(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
                 Text(
-                  hhmm(message.ts),
-                  style: const TextStyle(fontSize: 10, color: Colors.white30),
+                  '${mate.name} بيكتب',
+                  style: TextStyle(fontSize: 11, color: mate.color),
                 ),
                 const SizedBox(width: 8),
-                Icon(
-                  message.opened
-                      ? Icons.open_in_new_rounded
-                      : Icons.content_copy_rounded,
-                  size: 11,
-                  color: Colors.white30,
-                ),
-                const SizedBox(width: 3),
-                Text(
-                  message.opened
-                      ? (mate.id == 'instinct' ? 'اتفتح في تليجرام' : 'اتفتح جوّه')
-                      : 'اتنسخ',
-                  style: const TextStyle(fontSize: 10, color: Colors.white30),
+                SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 1.6,
+                    color: mate.color,
+                  ),
                 ),
               ],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -638,16 +927,9 @@ class _Bubble extends StatelessWidget {
 
 class _Composer extends StatelessWidget {
   final TextEditingController controller;
-  final FocusNode focus;
   final Future<void> Function() onSend;
-  final bool busy;
 
-  const _Composer({
-    required this.controller,
-    required this.focus,
-    required this.onSend,
-    required this.busy,
-  });
+  const _Composer({required this.controller, required this.onSend});
 
   @override
   Widget build(BuildContext context) {
@@ -656,8 +938,8 @@ class _Composer extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
         decoration: const BoxDecoration(
-          color: Color(0xFF0B0C11),
-          border: Border(top: BorderSide(color: Color(0xFF1C1F2B))),
+          color: kBg,
+          border: Border(top: BorderSide(color: kLine)),
         ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.end,
@@ -665,7 +947,6 @@ class _Composer extends StatelessWidget {
             Expanded(
               child: TextField(
                 controller: controller,
-                focusNode: focus,
                 minLines: 1,
                 maxLines: 4,
                 textInputAction: TextInputAction.send,
@@ -673,9 +954,10 @@ class _Composer extends StatelessWidget {
                 style: const TextStyle(fontSize: 13.5),
                 decoration: InputDecoration(
                   hintText: 'اكتب رسالة…',
-                  hintStyle: const TextStyle(color: Colors.white30, fontSize: 13.5),
+                  hintStyle:
+                      const TextStyle(color: Colors.white30, fontSize: 13.5),
                   filled: true,
-                  fillColor: const Color(0xFF181A26),
+                  fillColor: kCard,
                   contentPadding:
                       const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                   border: OutlineInputBorder(
@@ -687,29 +969,20 @@ class _Composer extends StatelessWidget {
             ),
             const SizedBox(width: 8),
             GestureDetector(
-              onTap: busy ? null : onSend,
+              onTap: onSend,
               child: Container(
                 width: 44,
                 height: 44,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  gradient: LinearGradient(
+                  gradient: const LinearGradient(
                     begin: Alignment.topRight,
                     end: Alignment.bottomLeft,
-                    colors: busy
-                        ? <Color>[Colors.white12, Colors.white10]
-                        : <Color>[const Color(0xFF7C7CFF), const Color(0xFF4F46E5)],
+                    colors: <Color>[Color(0xFF7C7CFF), Color(0xFF4F46E5)],
                   ),
                 ),
-                child: busy
-                    ? const Padding(
-                        padding: EdgeInsets.all(13),
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white54,
-                        ),
-                      )
-                    : const Icon(Icons.send_rounded, size: 19, color: Colors.white),
+                child:
+                    const Icon(Icons.send_rounded, size: 19, color: Colors.white),
               ),
             ),
           ],
@@ -730,7 +1003,6 @@ class TasksPage extends StatefulWidget {
 
 class _TasksPageState extends State<TasksPage> {
   List<TaskItem> _tasks = <TaskItem>[];
-  Set<String> _defaultDuty = <String>{'instinct'};
   bool _loading = true;
 
   @override
@@ -744,12 +1016,9 @@ class _TasksPageState extends State<TasksPage> {
     final List<TaskItem> tasks =
         decodeList<TaskItem>(p.getString(kTasksKey), TaskItem.fromJson);
     tasks.sort((TaskItem a, TaskItem b) => b.createdAt.compareTo(a.createdAt));
-    final List<String> duty = p.getStringList(kDefaultDutyKey) ??
-        <String>['instinct'];
     if (!mounted) return;
     setState(() {
       _tasks = tasks;
-      _defaultDuty = duty.toSet();
       _loading = false;
     });
   }
@@ -765,8 +1034,7 @@ class _TasksPageState extends State<TasksPage> {
   Future<void> _newTask() async {
     final TaskItem? created = await Navigator.of(context).push<TaskItem>(
       MaterialPageRoute<TaskItem>(
-        builder: (BuildContext ctx) =>
-            TaskEditorPage(initialDuty: Set<String>.from(_defaultDuty)),
+        builder: (BuildContext ctx) => const TaskEditorPage(),
       ),
     );
     if (created != null) {
@@ -796,29 +1064,97 @@ class _TasksPageState extends State<TasksPage> {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _tasks.isEmpty
-              ? const _EmptyTasks()
+              ? const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(32),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Icon(Icons.checklist_rounded,
+                            size: 58, color: Colors.white12),
+                        SizedBox(height: 14),
+                        Text(
+                          'مفيش مهام لسه',
+                          style: TextStyle(
+                              fontSize: 16, fontWeight: FontWeight.w700),
+                        ),
+                        SizedBox(height: 8),
+                        Text(
+                          'اكتب مهمة، اختار مين هيشتغل عليها، وارجع لها في أي وقت.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                              fontSize: 12.5,
+                              color: Colors.white38,
+                              height: 1.6),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
               : ListView.separated(
                   padding: const EdgeInsets.fromLTRB(16, 6, 16, 96),
                   itemCount: _tasks.length,
                   separatorBuilder: (_, __) => const SizedBox(height: 10),
                   itemBuilder: (BuildContext ctx, int i) {
                     final TaskItem t = _tasks[i];
-                    return _TaskCard(
-                      task: t,
-                      onTap: () async {
-                        await Navigator.of(context).push<void>(
-                          MaterialPageRoute<void>(
-                            builder: (BuildContext c) => TaskDetailPage(
-                              task: t,
-                              onChanged: () async {
-                                await _persist();
-                                setState(() {});
-                              },
+                    return Material(
+                      color: kCard,
+                      borderRadius: BorderRadius.circular(20),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(20),
+                        onTap: () async {
+                          await Navigator.of(context).push<void>(
+                            MaterialPageRoute<void>(
+                              builder: (BuildContext c) => TaskDetailPage(
+                                task: t,
+                                onChanged: () async {
+                                  await _persist();
+                                  setState(() {});
+                                },
+                              ),
                             ),
+                          );
+                          setState(() {});
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(
+                                t.text,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  height: 1.6,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              Row(
+                                children: <Widget>[
+                                  ...kMates
+                                      .where(
+                                          (Mate m) => t.onDuty.contains(m.id))
+                                      .take(5)
+                                      .map((Mate m) => Padding(
+                                            padding:
+                                                const EdgeInsets.only(left: 6),
+                                            child: MateAvatar(m, size: 26),
+                                          )),
+                                  const Spacer(),
+                                  Text(
+                                    shortDate(t.createdAt),
+                                    style: const TextStyle(
+                                        fontSize: 10.5, color: Colors.white24),
+                                  ),
+                                ],
+                              ),
+                            ],
                           ),
-                        );
-                        setState(() {});
-                      },
+                        ),
+                      ),
                     );
                   },
                 ),
@@ -826,93 +1162,8 @@ class _TasksPageState extends State<TasksPage> {
   }
 }
 
-class _EmptyTasks extends StatelessWidget {
-  const _EmptyTasks();
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(Icons.checklist_rounded, size: 58, color: Colors.white12),
-            const SizedBox(height: 14),
-            const Text(
-              'مفيش مهام لسه',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'اكتب مهمة، اختار مين هيشتغل عليها، وارجع لها في أي وقت.',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12.5, color: Colors.white38, height: 1.6),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _TaskCard extends StatelessWidget {
-  final TaskItem task;
-  final VoidCallback onTap;
-  const _TaskCard({required this.task, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    final List<Mate> duty =
-        kMates.where((Mate m) => task.onDuty.contains(m.id)).toList();
-    return Material(
-      color: const Color(0xFF14161F),
-      borderRadius: BorderRadius.circular(20),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(20),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                task.text,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 14,
-                  height: 1.6,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 14),
-              Row(
-                children: <Widget>[
-                  ...duty.take(4).map(
-                        (Mate m) => Padding(
-                          padding: const EdgeInsets.only(left: 6),
-                          child: MateAvatar(m, size: 26),
-                        ),
-                      ),
-                  const Spacer(),
-                  Text(
-                    shortDate(task.createdAt),
-                    style: const TextStyle(fontSize: 10.5, color: Colors.white24),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class TaskEditorPage extends StatefulWidget {
-  final Set<String> initialDuty;
-  const TaskEditorPage({super.key, required this.initialDuty});
+  const TaskEditorPage({super.key});
 
   @override
   State<TaskEditorPage> createState() => _TaskEditorPageState();
@@ -920,13 +1171,7 @@ class TaskEditorPage extends StatefulWidget {
 
 class _TaskEditorPageState extends State<TaskEditorPage> {
   final TextEditingController _controller = TextEditingController();
-  late Set<String> _duty;
-
-  @override
-  void initState() {
-    super.initState();
-    _duty = Set<String>.from(widget.initialDuty);
-  }
+  final Set<String> _duty = <String>{'gemini', 'gptoss', 'qwen'};
 
   @override
   void dispose() {
@@ -955,7 +1200,8 @@ class _TaskEditorPageState extends State<TaskEditorPage> {
         actions: <Widget>[
           TextButton(
             onPressed: _save,
-            child: const Text('حفظ', style: TextStyle(fontWeight: FontWeight.w700)),
+            child:
+                const Text('حفظ', style: TextStyle(fontWeight: FontWeight.w700)),
           ),
         ],
       ),
@@ -967,13 +1213,12 @@ class _TaskEditorPageState extends State<TaskEditorPage> {
             minLines: 4,
             maxLines: 10,
             autofocus: true,
-            textInputAction: TextInputAction.newline,
             style: const TextStyle(fontSize: 14, height: 1.6),
             decoration: InputDecoration(
               hintText: 'اكتب المهمة هنا…',
               hintStyle: const TextStyle(color: Colors.white30, fontSize: 14),
               filled: true,
-              fillColor: const Color(0xFF14161F),
+              fillColor: kCard,
               contentPadding: const EdgeInsets.all(16),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(20),
@@ -982,15 +1227,8 @@ class _TaskEditorPageState extends State<TaskEditorPage> {
             ),
           ),
           const SizedBox(height: 24),
-          const Text(
-            'مين على الشغل؟',
-            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 4),
-          const Text(
-            'اللي تختاره هنا هو اللي هيقوم بالمهمة.',
-            style: TextStyle(color: Colors.white38, fontSize: 11.5),
-          ),
+          const Text('مين على الشغل؟',
+              style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700)),
           const SizedBox(height: 12),
           Wrap(
             spacing: 8,
@@ -1009,12 +1247,11 @@ class _TaskEditorPageState extends State<TaskEditorPage> {
                   padding:
                       const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   decoration: BoxDecoration(
-                    color: on
-                        ? m.color.withValues(alpha: 0.16)
-                        : const Color(0xFF14161F),
+                    color: on ? m.color.withValues(alpha: 0.16) : kCard,
                     borderRadius: BorderRadius.circular(16),
                     border: Border.all(
-                      color: on ? m.color.withValues(alpha: 0.6) : Colors.white10,
+                      color:
+                          on ? m.color.withValues(alpha: 0.6) : Colors.white10,
                     ),
                   ),
                   child: Row(
@@ -1046,11 +1283,7 @@ class TaskDetailPage extends StatefulWidget {
   final TaskItem task;
   final Future<void> Function() onChanged;
 
-  const TaskDetailPage({
-    super.key,
-    required this.task,
-    required this.onChanged,
-  });
+  const TaskDetailPage({super.key, required this.task, required this.onChanged});
 
   @override
   State<TaskDetailPage> createState() => _TaskDetailPageState();
@@ -1059,13 +1292,26 @@ class TaskDetailPage extends StatefulWidget {
 class _TaskDetailPageState extends State<TaskDetailPage> {
   TaskItem get task => widget.task;
 
-  Future<void> _open(Mate m) async {
-    final bool ok = await openMate(m, task.text);
+  Future<void> _act(Mate m) async {
+    await Clipboard.setData(ClipboardData(text: task.text));
+    if (m.provider == Provider.telegram) {
+      final bool ok = await openUrl(
+          '$kInstinctTelegram?text=${Uri.encodeComponent(task.text)}');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+            content:
+                Text(ok ? 'المهمة اتفتحت في تليجرام' : 'المهمة اتنسخت')),
+      );
+      return;
+    }
+    if (m.provider == Provider.link) {
+      await openUrl('https://muse.ai');
+      return;
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(ok ? 'المهمة اتنسخت واتفتحت في ${m.name}' : 'المهمة اتنسخت'),
-      ),
+      const SnackBar(content: Text('المهمة اتنسخت — ابعتها في الشات')),
     );
   }
 
@@ -1105,13 +1351,11 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
           Container(
             padding: const EdgeInsets.all(18),
             decoration: BoxDecoration(
-              color: const Color(0xFF14161F),
+              color: kCard,
               borderRadius: BorderRadius.circular(20),
             ),
-            child: Text(
-              task.text,
-              style: const TextStyle(fontSize: 14, height: 1.7),
-            ),
+            child:
+                Text(task.text, style: const TextStyle(fontSize: 14, height: 1.7)),
           ),
           const Padding(
             padding: EdgeInsets.fromLTRB(4, 22, 4, 10),
@@ -1128,11 +1372,63 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
             final bool on = task.onDuty.contains(m.id);
             return Padding(
               padding: const EdgeInsets.only(bottom: 10),
-              child: _MateRow(
-                mate: m,
-                onDuty: on,
-                onOpen: () => _open(m),
-                onToggle: () => _toggle(m),
+              child: Material(
+                color: kCard,
+                borderRadius: BorderRadius.circular(20),
+                child: InkWell(
+                  onTap: () => _act(m),
+                  borderRadius: BorderRadius.circular(20),
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: on
+                            ? m.color.withValues(alpha: 0.35)
+                            : Colors.white.withValues(alpha: 0.06),
+                      ),
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        MateAvatar(m, size: 42, active: on),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(
+                                m.name,
+                                style: const TextStyle(
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                on ? 'على الشغل' : 'مستريح',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: on ? m.color : Colors.white30,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: on ? 'خلّيه يستريح' : 'خلّيه يشتغل',
+                          onPressed: () => _toggle(m),
+                          icon: Icon(
+                            on
+                                ? Icons.toggle_on_rounded
+                                : Icons.toggle_off_rounded,
+                            color: on ? m.color : Colors.white24,
+                            size: 30,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ),
             );
           }),
@@ -1142,233 +1438,7 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
   }
 }
 
-class _MateRow extends StatelessWidget {
-  final Mate mate;
-  final bool onDuty;
-  final VoidCallback onOpen;
-  final VoidCallback onToggle;
-
-  const _MateRow({
-    required this.mate,
-    required this.onDuty,
-    required this.onOpen,
-    required this.onToggle,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: const Color(0xFF14161F),
-      borderRadius: BorderRadius.circular(20),
-      child: InkWell(
-        onTap: onOpen,
-        borderRadius: BorderRadius.circular(20),
-        child: Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(
-              color: onDuty
-                  ? mate.color.withValues(alpha: 0.35)
-                  : Colors.white.withValues(alpha: 0.06),
-            ),
-          ),
-          child: Row(
-            children: <Widget>[
-              MateAvatar(mate, size: 44, active: onDuty),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      mate.name,
-                      style: const TextStyle(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      onDuty ? 'على الشغل' : 'مستريح',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: onDuty ? mate.color : Colors.white30,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              IconButton(
-                tooltip: onDuty ? 'خلّيه يستريح' : 'خلّيه يشتغل',
-                onPressed: onToggle,
-                icon: Icon(
-                  onDuty ? Icons.toggle_on_rounded : Icons.toggle_off_rounded,
-                  color: onDuty ? mate.color : Colors.white24,
-                  size: 30,
-                ),
-              ),
-              const Icon(Icons.chevron_left_rounded, size: 20, color: Colors.white24),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// ------------------------------------------------------------- web view
-
-class AssistantWebPage extends StatefulWidget {
-  final Mate mate;
-  final String url;
-
-  const AssistantWebPage({super.key, required this.mate, required this.url});
-
-  @override
-  State<AssistantWebPage> createState() => _AssistantWebPageState();
-}
-
-class _AssistantWebPageState extends State<AssistantWebPage> {
-  late final WebViewController _controller;
-  bool _loading = true;
-  bool _failed = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = WebViewController()
-      ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setBackgroundColor(const Color(0xFF0B0C11))
-      ..setNavigationDelegate(
-        NavigationDelegate(
-          onPageStarted: (String url) {
-            if (!mounted) return;
-            setState(() {
-              _loading = true;
-              _failed = false;
-            });
-          },
-          onPageFinished: (String url) {
-            if (!mounted) return;
-            setState(() => _loading = false);
-          },
-          onWebResourceError: (WebResourceError error) {
-            if (!mounted) return;
-            if (error.isForMainFrame ?? true) {
-              setState(() {
-                _loading = false;
-                _failed = true;
-              });
-            }
-          },
-        ),
-      )
-      ..loadRequest(Uri.parse(widget.url));
-  }
-
-  Future<void> _back() async {
-    if (await _controller.canGoBack()) {
-      await _controller.goBack();
-    } else if (mounted) {
-      Navigator.of(context).pop();
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final Mate mate = widget.mate;
-    return Scaffold(
-      body: SafeArea(
-        bottom: false,
-        child: Column(
-          children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 8, 12, 8),
-              child: Row(
-                children: <Widget>[
-                  IconButton(
-                    onPressed: _back,
-                    icon: const Icon(Icons.arrow_forward_rounded),
-                    color: Colors.white70,
-                  ),
-                  MateAvatar(mate, size: 30),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      mate.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'إعادة تحميل',
-                    onPressed: () => _controller.reload(),
-                    icon: const Icon(Icons.refresh_rounded, size: 20),
-                    color: Colors.white38,
-                  ),
-                  IconButton(
-                    tooltip: 'افتح في المتصفح',
-                    onPressed: () => openExternal(widget.url),
-                    icon: const Icon(Icons.open_in_new_rounded, size: 19),
-                    color: Colors.white38,
-                  ),
-                ],
-              ),
-            ),
-            if (_loading) const LinearProgressIndicator(minHeight: 2),
-            Expanded(
-              child: _failed
-                  ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(28),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            const Icon(Icons.wifi_off_rounded,
-                                size: 44, color: Colors.white24),
-                            const SizedBox(height: 14),
-                            const Text(
-                              'الصفحة مفتحتش',
-                              style: TextStyle(
-                                fontSize: 14.5,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            const Text(
-                              'اتأكد من النت وجرب تاني، أو افتحها في المتصفح.',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: Colors.white38,
-                                height: 1.6,
-                              ),
-                            ),
-                            const SizedBox(height: 16),
-                            FilledButton(
-                              onPressed: () => _controller.reload(),
-                              child: const Text('جرب تاني'),
-                            ),
-                          ],
-                        ),
-                      ),
-                    )
-                  : WebViewWidget(controller: _controller),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 // -------------------------------------------------------------- settings
-
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -1378,8 +1448,12 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  Set<String> _duty = <String>{'instinct'};
+  final TextEditingController _gemini = TextEditingController();
+  final TextEditingController _groq = TextEditingController();
+  Set<String> _duty = <String>{'gemini', 'gptoss', 'qwen'};
   bool _loading = true;
+  bool _geminiSaved = false;
+  bool _groqSaved = false;
 
   @override
   void initState() {
@@ -1387,18 +1461,55 @@ class _SettingsPageState extends State<SettingsPage> {
     _load();
   }
 
+  @override
+  void dispose() {
+    _gemini.dispose();
+    _groq.dispose();
+    super.dispose();
+  }
+
   Future<void> _load() async {
     final SharedPreferences p = await prefs();
-    final List<String> duty =
-        p.getStringList(kDefaultDutyKey) ?? <String>['instinct'];
+    final String g = p.getString(kGeminiKeyPref) ?? '';
+    final String q = p.getString(kGroqKeyPref) ?? '';
     if (!mounted) return;
     setState(() {
-      _duty = duty.toSet();
+      _gemini.text = g;
+      _groq.text = q;
+      _geminiSaved = g.isNotEmpty;
+      _groqSaved = q.isNotEmpty;
+      _duty =
+          (p.getStringList(kDutyKey) ?? <String>['gemini', 'gptoss', 'qwen'])
+              .toSet();
       _loading = false;
     });
   }
 
-  Future<void> _toggleDefault(Mate m, bool on) async {
+  Future<void> _saveKey(Provider provider) async {
+    final SharedPreferences p = await prefs();
+    final String value =
+        (provider == Provider.gemini ? _gemini.text : _groq.text).trim();
+    if (value.isEmpty) {
+      await p.remove(keyPrefFor(provider));
+    } else {
+      await p.setString(keyPrefFor(provider), value);
+    }
+    if (!mounted) return;
+    setState(() {
+      if (provider == Provider.gemini) {
+        _geminiSaved = value.isNotEmpty;
+      } else {
+        _groqSaved = value.isNotEmpty;
+      }
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+          content:
+              Text(value.isEmpty ? 'اتمسح المفتاح' : 'المفتاح اتحفظ على الجهاز')),
+    );
+  }
+
+  Future<void> _toggleDuty(Mate m, bool on) async {
     setState(() {
       if (on) {
         _duty.add(m.id);
@@ -1407,7 +1518,7 @@ class _SettingsPageState extends State<SettingsPage> {
       }
     });
     final SharedPreferences p = await prefs();
-    await p.setStringList(kDefaultDutyKey, _duty.toList());
+    await p.setStringList(kDutyKey, _duty.toList());
   }
 
   Future<void> _clear(String key, String label) async {
@@ -1416,6 +1527,92 @@ class _SettingsPageState extends State<SettingsPage> {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text('اتمسح: $label')));
+  }
+
+  Widget _keyField({
+    required String label,
+    required String hint,
+    required TextEditingController controller,
+    required Provider provider,
+    required bool saved,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: kCard,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: saved
+              ? const Color(0xFF2BC4A0).withValues(alpha: 0.35)
+              : Colors.white10,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Text(label,
+                  style: const TextStyle(
+                      fontSize: 13, fontWeight: FontWeight.w700)),
+              const SizedBox(width: 8),
+              if (saved)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF2BC4A0).withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: const Text(
+                    'محفوظ',
+                    style:
+                        TextStyle(fontSize: 9.5, color: Color(0xFF2BC4A0)),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: controller,
+            obscureText: true,
+            autocorrect: false,
+            enableSuggestions: false,
+            style: const TextStyle(fontSize: 12.5),
+            decoration: InputDecoration(
+              hintText: hint,
+              hintStyle: const TextStyle(color: Colors.white24, fontSize: 12),
+              isDense: true,
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              filled: true,
+              fillColor: const Color(0xFF0F1119),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide.none,
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              FilledButton(
+                onPressed: () => _saveKey(provider),
+                child: const Text('حفظ', style: TextStyle(fontSize: 12.5)),
+              ),
+              const SizedBox(width: 8),
+              TextButton(
+                onPressed: () {
+                  controller.clear();
+                  _saveKey(provider);
+                },
+                child: const Text('امسح', style: TextStyle(fontSize: 12.5)),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -1434,33 +1631,59 @@ class _SettingsPageState extends State<SettingsPage> {
           : ListView(
               padding: const EdgeInsets.fromLTRB(16, 6, 16, 32),
               children: <Widget>[
-                const _SectionTitle('الافتراضي في المهام'),
+                const _SectionTitle('مفاتيح الموديلات'),
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 10),
+                  child: Text(
+                    'بتتخزن على الموبايل بس، ومش بتتبعت لأي مكان غير سيرفر الموديل نفسه.',
+                    style: TextStyle(
+                        fontSize: 11, color: Colors.white38, height: 1.6),
+                  ),
+                ),
+                _keyField(
+                  label: 'Gemini',
+                  hint: 'مفتاح Google AI Studio',
+                  controller: _gemini,
+                  provider: Provider.gemini,
+                  saved: _geminiSaved,
+                ),
+                const SizedBox(height: 10),
+                _keyField(
+                  label: 'Groq',
+                  hint: 'مفتاح Groq (لـ gpt-oss و Qwen)',
+                  controller: _groq,
+                  provider: Provider.groq,
+                  saved: _groqSaved,
+                ),
+                const SizedBox(height: 22),
+                const _SectionTitle('مين على الشغل'),
                 Container(
                   decoration: BoxDecoration(
-                    color: const Color(0xFF14161F),
+                    color: kCard,
                     borderRadius: BorderRadius.circular(20),
                   ),
                   child: Column(
                     children: kMates.map((Mate m) {
-                      final bool on = _duty.contains(m.id);
+                      final bool on = !isAi(m) || _duty.contains(m.id);
                       return SwitchListTile(
                         value: on,
-                        onChanged: (bool v) => _toggleDefault(m, v),
+                        onChanged:
+                            isAi(m) ? (bool v) => _toggleDuty(m, v) : null,
                         activeThumbColor: m.color,
-                        secondary: MateAvatar(m, size: 34, active: on),
+                        secondary: MateAvatar(m, size: 32, active: on),
                         title: Text(
                           m.name,
                           style: const TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w600,
-                          ),
+                              fontSize: 13.5, fontWeight: FontWeight.w600),
                         ),
                         subtitle: Text(
-                          m.role,
+                          isAi(m)
+                              ? m.role
+                              : (m.provider == Provider.telegram
+                                  ? 'بيتبعت له الشات في تليجرام'
+                                  : 'بيفتح كموقع'),
                           style: const TextStyle(
-                            fontSize: 11,
-                            color: Colors.white30,
-                          ),
+                              fontSize: 10.5, color: Colors.white30),
                         ),
                       );
                     }).toList(),
@@ -1468,23 +1691,23 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 const SizedBox(height: 22),
                 const _SectionTitle('البيانات'),
-                _SettingsRow(
+                _RowButton(
                   icon: Icons.delete_sweep_rounded,
-                  label: 'امسح كل الرسايل',
-                  onTap: () => _clear(kMessagesKey, 'كل الرسايل'),
+                  label: 'امسح الشات',
+                  onTap: () => _clear(kChatKey, 'الشات'),
                 ),
                 const SizedBox(height: 8),
-                _SettingsRow(
+                _RowButton(
                   icon: Icons.playlist_remove_rounded,
-                  label: 'امسح كل المهام',
-                  onTap: () => _clear(kTasksKey, 'كل المهام'),
+                  label: 'امسح المهام',
+                  onTap: () => _clear(kTasksKey, 'المهام'),
                 ),
                 const SizedBox(height: 22),
                 const _SectionTitle('عن التطبيق'),
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF14161F),
+                    color: kCard,
                     borderRadius: BorderRadius.circular(20),
                   ),
                   child: const Column(
@@ -1493,18 +1716,13 @@ class _SettingsPageState extends State<SettingsPage> {
                       Text(
                         'Majlis $kAppVersion',
                         style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w700,
-                        ),
+                            fontSize: 13.5, fontWeight: FontWeight.w700),
                       ),
                       SizedBox(height: 6),
                       Text(
-                        'أربعة مساعدين في مكان واحد. الرسايل بتتنسخ وبتتفتح عند كل مساعد في تطبيقه، ومحفوظة على الجهاز.',
+                        'شات واحد، وكل موديل على الشغل بيرد في نفس المكان وبيشوف كلام التانيين.',
                         style: TextStyle(
-                          fontSize: 11.5,
-                          height: 1.7,
-                          color: Colors.white38,
-                        ),
+                            fontSize: 11.5, height: 1.7, color: Colors.white38),
                       ),
                     ],
                   ),
@@ -1529,28 +1747,24 @@ class _SectionTitle extends StatelessWidget {
           fontSize: 12,
           fontWeight: FontWeight.w700,
           color: Colors.white38,
-          letterSpacing: 0.2,
         ),
       ),
     );
   }
 }
 
-class _SettingsRow extends StatelessWidget {
+class _RowButton extends StatelessWidget {
   final IconData icon;
   final String label;
   final VoidCallback onTap;
 
-  const _SettingsRow({
-    required this.icon,
-    required this.label,
-    required this.onTap,
-  });
+  const _RowButton(
+      {required this.icon, required this.label, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: const Color(0xFF14161F),
+      color: kCard,
       borderRadius: BorderRadius.circular(20),
       child: InkWell(
         onTap: onTap,
