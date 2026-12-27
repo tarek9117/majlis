@@ -221,7 +221,8 @@ Future<String> askGemini(
       )
       .timeout(const Duration(seconds: 60));
   if (resp.statusCode != 200) {
-    throw ChatFailure(friendlyError(resp.statusCode, resp.body));
+    throw ChatFailure(
+        '${friendlyError(resp.statusCode, resp.body)} — الموديل اللي اتبعت: $model');
   }
   final dynamic data = jsonDecode(utf8.decode(resp.bodyBytes));
   try {
@@ -262,7 +263,8 @@ Future<String> askGroq(
       )
       .timeout(const Duration(seconds: 60));
   if (resp.statusCode != 200) {
-    throw ChatFailure(friendlyError(resp.statusCode, resp.body));
+    throw ChatFailure(
+        '${friendlyError(resp.statusCode, resp.body)} — الموديل اللي اتبعت: $model');
   }
   final dynamic data = jsonDecode(utf8.decode(resp.bodyBytes));
   try {
