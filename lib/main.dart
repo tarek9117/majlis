@@ -1,14 +1,16 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 
 const String kTasksKey = 'majlis_tasks_v2';
 const String kMessagesKey = 'majlis_messages_v2';
 const String kDefaultDutyKey = 'majlis_default_duty_v2';
-const String kAppVersion = '0.2.1';
+const String kAppVersion = '0.3.0';
 
 /// One of the four assistants.
 class Mate {
@@ -123,24 +125,42 @@ List<T> decodeList<T>(String? raw, T Function(Map<String, dynamic>) parse) {
 
 // ------------------------------------------------------------- launching
 
-Future<bool> openMate(Mate m, String text) async {
-  await Clipboard.setData(ClipboardData(text: text));
-  Uri uri;
-  if (m.id == 'instinct') {
-    uri = Uri.parse(
-        'https://t.me/instinct_telegram_bot?text=${Uri.encodeComponent(text)}');
-  } else if (m.id == 'claude') {
-    uri = Uri.parse('https://claude.ai/new?q=${Uri.encodeComponent(text)}');
-  } else if (m.id == 'chatgpt') {
-    uri = Uri.parse('https://chatgpt.com/?q=${Uri.encodeComponent(text)}');
-  } else {
-    uri = Uri.parse('https://muse.ai');
+String telegramUrl(String text) =>
+    'https://t.me/instinct_telegram_bot?text=${Uri.encodeComponent(text)}';
+
+/// The page an assistant opens on, optionally carrying the text.
+String webUrlFor(Mate m, String text) {
+  final String q = Uri.encodeComponent(text);
+  if (m.id == 'claude') {
+    return text.isEmpty ? 'https://claude.ai/new' : 'https://claude.ai/new?q=$q';
   }
+  if (m.id == 'chatgpt') {
+    return text.isEmpty ? 'https://chatgpt.com/' : 'https://chatgpt.com/?q=$q';
+  }
+  return 'https://muse.ai';
+}
+
+Future<bool> openExternal(String url) async {
   try {
-    return await launchUrl(uri, mode: LaunchMode.externalApplication);
+    return await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
   } catch (_) {
     return false;
   }
+}
+
+Future<bool> openMate(Mate m, String text) async {
+  await Clipboard.setData(ClipboardData(text: text));
+  return openExternal(telegramUrl(text));
+}
+
+Route<T> fadeRoute<T>(Widget page) {
+  return PageRouteBuilder<T>(
+    transitionDuration: const Duration(milliseconds: 220),
+    reverseTransitionDuration: const Duration(milliseconds: 180),
+    pageBuilder: (_, __, ___) => page,
+    transitionsBuilder: (_, Animation<double> a, __, Widget child) =>
+        FadeTransition(opacity: a, child: child),
+  );
 }
 
 void main() => runApp(const MajlisApp());
@@ -363,12 +383,31 @@ class _ChatPageState extends State<ChatPage> {
       _busy = true;
     });
     await _save();
-    final bool ok = await openMate(mate, text);
+    await Clipboard.setData(ClipboardData(text: text));
+    if (mate.id == 'instinct') {
+      final bool ok = await openExternal(telegramUrl(text));
+      if (!mounted) return;
+      setState(() {
+        msg.opened = ok;
+        _busy = false;
+      });
+      await _save();
+      return;
+    }
     if (!mounted) return;
-    setState(() {
-      msg.opened = ok;
-      _busy = false;
-    });
+    setState(() => _busy = false);
+    if (kIsWeb) {
+      final bool ok = await openExternal(webUrlFor(mate, text));
+      if (!mounted) return;
+      setState(() => msg.opened = ok);
+      await _save();
+      return;
+    }
+    await Navigator.of(context).push<void>(
+      fadeRoute<void>(AssistantWebPage(mate: mate, url: webUrlFor(mate, text))),
+    );
+    if (!mounted) return;
+    setState(() => msg.opened = true);
     await _save();
   }
 
@@ -414,6 +453,30 @@ class _ChatPageState extends State<ChatPage> {
                     ],
                   ),
                 ),
+                if (mate.id == 'instinct')
+                  IconButton(
+                    tooltip: 'افتح تليجرام',
+                    onPressed: () => openExternal(telegramUrl('')),
+                    icon: const Icon(Icons.send_rounded, size: 19),
+                    color: Colors.white38,
+                  )
+                else
+                  IconButton(
+                    tooltip: 'افتح ${mate.name} جوّه التطبيق',
+                    onPressed: () {
+                      if (kIsWeb) {
+                        openExternal(webUrlFor(mate, ''));
+                        return;
+                      }
+                      Navigator.of(context).push<void>(
+                        fadeRoute<void>(
+                          AssistantWebPage(mate: mate, url: webUrlFor(mate, '')),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.open_in_browser_rounded, size: 20),
+                    color: Colors.white38,
+                  ),
               ],
             ),
           ),
@@ -559,7 +622,9 @@ class _Bubble extends StatelessWidget {
                 ),
                 const SizedBox(width: 3),
                 Text(
-                  message.opened ? 'اتفتح في ${mate.name}' : 'اتنسخ',
+                  message.opened
+                      ? (mate.id == 'instinct' ? 'اتفتح في تليجرام' : 'اتفتح جوّه')
+                      : 'اتنسخ',
                   style: const TextStyle(fontSize: 10, color: Colors.white30),
                 ),
               ],
@@ -1152,7 +1217,158 @@ class _MateRow extends StatelessWidget {
   }
 }
 
+// ------------------------------------------------------------- web view
+
+class AssistantWebPage extends StatefulWidget {
+  final Mate mate;
+  final String url;
+
+  const AssistantWebPage({super.key, required this.mate, required this.url});
+
+  @override
+  State<AssistantWebPage> createState() => _AssistantWebPageState();
+}
+
+class _AssistantWebPageState extends State<AssistantWebPage> {
+  late final WebViewController _controller;
+  bool _loading = true;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setBackgroundColor(const Color(0xFF0B0C11))
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onPageStarted: (String url) {
+            if (!mounted) return;
+            setState(() {
+              _loading = true;
+              _failed = false;
+            });
+          },
+          onPageFinished: (String url) {
+            if (!mounted) return;
+            setState(() => _loading = false);
+          },
+          onWebResourceError: (WebResourceError error) {
+            if (!mounted) return;
+            if (error.isForMainFrame ?? true) {
+              setState(() {
+                _loading = false;
+                _failed = true;
+              });
+            }
+          },
+        ),
+      )
+      ..loadRequest(Uri.parse(widget.url));
+  }
+
+  Future<void> _back() async {
+    if (await _controller.canGoBack()) {
+      await _controller.goBack();
+    } else if (mounted) {
+      Navigator.of(context).pop();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Mate mate = widget.mate;
+    return Scaffold(
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 8, 12, 8),
+              child: Row(
+                children: <Widget>[
+                  IconButton(
+                    onPressed: _back,
+                    icon: const Icon(Icons.arrow_forward_rounded),
+                    color: Colors.white70,
+                  ),
+                  MateAvatar(mate, size: 30),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      mate.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'إعادة تحميل',
+                    onPressed: () => _controller.reload(),
+                    icon: const Icon(Icons.refresh_rounded, size: 20),
+                    color: Colors.white38,
+                  ),
+                  IconButton(
+                    tooltip: 'افتح في المتصفح',
+                    onPressed: () => openExternal(widget.url),
+                    icon: const Icon(Icons.open_in_new_rounded, size: 19),
+                    color: Colors.white38,
+                  ),
+                ],
+              ),
+            ),
+            if (_loading) const LinearProgressIndicator(minHeight: 2),
+            Expanded(
+              child: _failed
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(28),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            const Icon(Icons.wifi_off_rounded,
+                                size: 44, color: Colors.white24),
+                            const SizedBox(height: 14),
+                            const Text(
+                              'الصفحة مفتحتش',
+                              style: TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            const Text(
+                              'اتأكد من النت وجرب تاني، أو افتحها في المتصفح.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Colors.white38,
+                                height: 1.6,
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                            FilledButton(
+                              onPressed: () => _controller.reload(),
+                              child: const Text('جرب تاني'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : WebViewWidget(controller: _controller),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 // -------------------------------------------------------------- settings
+
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
