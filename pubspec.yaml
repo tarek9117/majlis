@@ -1,7 +1,7 @@
 name: majlis
 description: تطبيق يجمع طارق مع إنستنكت وكلود وشات جي بي تي وميوز على مهمة واحدة
 publish_to: 'none'
-version: 0.3.0+4
+version: 0.3.1+5
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
